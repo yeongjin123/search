@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>도로명 주소 조회 앱</title>
+    <style>
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif; 
+            background-color: #f4f7f6; 
+            margin: 0; 
+            padding: 20px; 
+            display: flex; 
+            justify-content: center; 
+        }
+        .app-container { 
+            background-color: #fff; 
+            width: 100%; 
+            max-width: 500px; 
+            padding: 30px; 
+            border-radius: 12px; 
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1); 
+        }
+        h1 { font-size: 22px; color: #333; text-align: center; margin-bottom: 20px; }
+        .search-group { display: flex; gap: 8px; margin-bottom: 20px; }
+        select, input, button { 
+            padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 15px; outline: none; 
+        }
+        select { width: 30%; background-color: #fff; cursor: pointer; }
+        input { width: 50%; flex-grow: 1; }
+        button { 
+            width: 20%; background-color: #0066ff; color: white; border: none; 
+            cursor: pointer; font-weight: bold; transition: background 0.2s; 
+        }
+        button:hover { background-color: #0052cc; }
+        #loading { text-align: center; color: #666; display: none; margin: 20px 0; font-size: 14px;}
+        .result-list { list-style: none; padding: 0; margin: 0; }
+        .result-item { padding: 15px; border-bottom: 1px solid #eee; }
+        .result-item:last-child { border-bottom: none; }
+        .zip-code { 
+            display: inline-block; background-color: #ffe0e0; color: #d93025; 
+            padding: 3px 8px; border-radius: 4px; font-size: 13px; font-weight: bold; margin-bottom: 8px; 
+        }
+        .address-row { font-size: 14px; color: #333; margin-bottom: 6px; line-height: 1.4; }
+        .address-label { 
+            display: inline-block; width: 45px; color: #888; font-size: 12px; border: 1px solid #ddd; 
+            padding: 1px 4px; text-align: center; border-radius: 4px; margin-right: 6px;
+        }
+        .error { color: #d93025; text-align: center; padding: 20px; font-size: 14px; line-height: 1.5; }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <h1>📮 도로명 주소 조회</h1>
+    
+    <div class="search-group">
+        <select id="searchSe">
+            <option value="road">도로명</option>
+            <option value="dong">동(읍/면)명</option>
+        </select>
+        <input type="text" id="srchwrd" placeholder="예: 세종대로 14" onkeypress="if(event.key === 'Enter') searchAddress()">
+        <button onclick="searchAddress()">검색</button>
+    </div>
+
+    <div id="loading">검색 중입니다...</div>
+    <ul id="resultList" class="result-list"></ul>
+</div>
+
+<script>
+    // 발급받으신 인증키
+    const API_KEY = '40db3de7aac7500f4b03e0fe89d3a42607cefddbad1178c8de1ae5a00cd1ecb9';
+    
+    async function searchAddress() {
+        const searchSe = document.getElementById('searchSe').value;
+        const srchwrd = document.getElementById('srchwrd').value.trim();
+        const resultList = document.getElementById('resultList');
+        const loading = document.getElementById('loading');
+        
+        if (!srchwrd) {
+            alert('검색어를 입력해주세요.');
+            return;
+        }
+
+        // 초기화 및 로딩 표시
+        resultList.innerHTML = '';
+        loading.style.display = 'block';
+
+        // 1. 원래 요청해야 할 공공데이터 OpenAPI URL
+        const apiUrl = `https://openapi.epost.go.kr/postal/retrieveNewAdressAreaCdService/retrieveNewAdressAreaCdService/getNewAddressListAreaCd?ServiceKey=${API_KEY}&searchSe=${searchSe}&srchwrd=${encodeURIComponent(srchwrd)}&countPerPage=20&currentPage=1`;
+
+        // 2. 더 안정적인 corsproxy.io 프록시 사용
+        const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(apiUrl)}`;
+
+        try {
+            // 프록시 서버로 요청 (텍스트 그대로 받아옴)
+            const response = await fetch(proxyUrl);
+            
+            if (!response.ok) {
+                throw new Error(`HTTP 상태 코드 에러: ${response.status}`);
+            }
+            
+            const text = await response.text();
+            
+            // 공공데이터 XML 파싱
+            const parser = new DOMParser();
+            const xmlDoc = parser.parseFromString(text, "text/xml");
+            
+            // 공공데이터포털 인증 에러 메시지 확인
+            const returnAuthMsg = xmlDoc.getElementsByTagName('returnAuthMsg')[0]?.textContent;
+            if (returnAuthMsg && returnAuthMsg !== '정상') {
+                resultList.innerHTML = `<li class="error">인증키 오류: ${returnAuthMsg}<br>(인증키 등록 후 1~2시간 정도 소요될 수 있습니다)</li>`;
+                return;
+            }
+
+            // 우정사업본부 API 에러 메시지 확인
+            const errMsg = xmlDoc.getElementsByTagName('errMsg')[0]?.textContent;
+            if (errMsg && errMsg !== '정상') {
+                resultList.innerHTML = `<li class="error">API 응답 오류: ${errMsg}</li>`;
+                return;
+            }
+
+            const addressNodes = xmlDoc.getElementsByTagName('newAddressListAreaCd');
+            
+            if (addressNodes.length === 0) {
+                resultList.innerHTML = '<li class="error">검색 결과가 없습니다.<br>검색어(예: 세종대로 14)를 다시 확인해주세요.</li>';
+                return;
+            }
+
+            // 검색 결과 화면에 그리기
+            for (let i = 0; i < addressNodes.length; i++) {
+                const zipNo = addressNodes[i].getElementsByTagName('zipNo')[0]?.textContent || '-';
+                const lrnAdres = addressNodes[i].getElementsByTagName('lrnAdres')[0]?.textContent || '-';
+                const lnbrAdres = addressNodes[i].getElementsByTagName('lnbrAdres')[0]?.textContent || '-';
+
+                const li = document.createElement('li');
+                li.className = 'result-item';
+                li.innerHTML = `
+                    <span class="zip-code">${zipNo}</span>
+                    <div class="address-row"><span class="address-label">도로명</span> ${lrnAdres}</div>
+                    <div class="address-row"><span class="address-label">지번</span> ${lnbrAdres}</div>
+                `;
+                resultList.appendChild(li);
+            }
+        } catch (error) {
+            console.error('상세 에러 내역:', error);
+            resultList.innerHTML = `
+                <li class="error">
+                    네트워크 오류가 발생했습니다.<br>
+                    키보드의 <strong>F12</strong>를 눌러 'Console' 탭에 뜬 빨간색 에러 메시지를 확인해보세요.
+                </li>`;
+        } finally {
+            loading.style.display = 'none';
+        }
+    }
+</script>
